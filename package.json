@@ -1,0 +1,32 @@
+{
+  "name": "coding-workflows",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c cyan,magenta \"npm run dev -w @coding-workflows/server\" \"npm run dev -w @coding-workflows/web\"",
+    "build": "npm run build -w @coding-workflows/contracts && npm run build -w @coding-workflows/web && npm run build -w @coding-workflows/server",
+    "test": "npm run test -w @coding-workflows/contracts && npm run test -w @coding-workflows/server && npm run test -w @coding-workflows/web",
+    "typecheck": "npm run build -w @coding-workflows/contracts && npm run typecheck --workspaces --if-present",
+    "generate:codex": "codex app-server generate-ts --out packages/contracts/src/generated"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "concurrently": "^10.0.4",
+    "tsup": "^8.5.1",
+    "tsx": "^4.23.5",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.10"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.0.2": true,
+    "esbuild@0.27.7": true,
+    "esbuild@0.28.1": true,
+    "fsevents": false
+  }
+}
