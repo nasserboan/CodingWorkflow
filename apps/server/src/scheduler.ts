@@ -12,8 +12,8 @@ import type {
   WorkflowRun,
 } from "@coding-workflows/contracts";
 import { handoverSchema } from "@coding-workflows/contracts";
+import type { AgentActivityEvent, AgentAttentionEvent, AgentClient } from "./agent-client.js";
 import { AppDatabase } from "./database.js";
-import { CodexClient, type CodexNotification, type CodexServerRequest } from "./codex-client.js";
 import { EventHub } from "./event-hub.js";
 import { predecessorIds, validateAndOrder } from "./graph.js";
 import { GitService } from "./git-service.js";
@@ -91,46 +91,31 @@ export function parallelExecutionBatches(
   return batches;
 }
 
-function detailForRequest(request: CodexServerRequest) {
-  const payload = request.params as Record<string, unknown>;
-  switch (request.method) {
-    case "item/commandExecution/requestApproval":
-      return { kind: "command_approval" as const, title: "Command approval", detail: String(payload.command ?? payload.reason ?? "Codex wants to run a command") };
-    case "item/fileChange/requestApproval":
-      return { kind: "file_approval" as const, title: "File change approval", detail: String(payload.reason ?? "Codex wants to change files") };
-    case "item/permissions/requestApproval":
-      return { kind: "permissions" as const, title: "Permission request", detail: String(payload.reason ?? "Codex needs additional access") };
-    case "item/tool/requestUserInput":
-      return { kind: "user_input" as const, title: "Codex needs input", detail: "Answer the questions to continue this step" };
-    case "mcpServer/elicitation/request":
-      return { kind: "elicitation" as const, title: "Connector needs input", detail: String(payload.message ?? "Provide the requested information") };
-    default:
-      return { kind: "user_input" as const, title: "Codex needs attention", detail: request.method };
-  }
-}
-
 export class WorkflowScheduler {
   private readonly manualWaiters = new Map<string, ManualWaiter>();
   private readonly activeByThread = new Map<string, ActiveNode>();
-  private readonly requestToNode = new Map<string, { active: ActiveNode; requestId: string | number }>();
-  private readonly finalMessages = new Map<string, string>();
+  private readonly requestToNode = new Map<
+    string,
+    { active: ActiveNode; requestId: string | number; respond: (result: unknown) => void }
+  >();
   private readonly canceledRuns = new Set<string>();
   private readonly attemptsByRun = new Map<string, number>();
 
   constructor(
     private readonly database: AppDatabase,
     private readonly git: GitService,
-    private readonly codex: CodexClient,
+    private readonly agent: AgentClient,
     private readonly events: EventHub,
     private readonly notifications: NotificationService,
   ) {
-    codex.on("notification", (event: CodexNotification) => this.onCodexNotification(event));
-    codex.on("request", (request: CodexServerRequest) => this.onCodexRequest(request));
-    codex.on("stderr", (text: string) => {
+    agent.on("skillsChanged", () => this.events.publish({ type: "skills.changed" }));
+    agent.on("activity", (event: AgentActivityEvent) => this.onAgentActivity(event));
+    agent.on("attention", (event: AgentAttentionEvent) => this.onAgentAttention(event));
+    agent.on("stderr", (text: string) => {
       const active = [...this.activeByThread.values()][0];
       if (active) this.activity(active.runId, active.nodeRunId, "error", text.trim());
     });
-    codex.on("exit", (error: Error) => this.onCodexExit(error));
+    agent.on("exit", (error: Error) => this.onAgentExit(error));
   }
 
   recoverInterruptedRuns() {
@@ -160,7 +145,7 @@ export class WorkflowScheduler {
   ) {
     const order = validateAndOrder(workflow);
     if (!order.length) throw new Error("Add at least one skill node before running the workflow");
-    const available = await this.codex.listSkills(project.rootPath, true);
+    const available = await this.agent.listSkills(project.rootPath, true);
     this.validateSkills(order, available);
     const baseRef = requestedBaseRef ?? (await this.git.defaultBaseRef(project.rootPath));
     const runId = crypto.randomUUID();
@@ -316,23 +301,23 @@ export class WorkflowScheduler {
     this.saveRun(run);
     this.activity(run.id, runNode.id, "info", `Starting ${node.skill.name} in a fresh Codex thread.`);
 
-    const thread = await this.codex.startThread(run.workspacePath);
+    const thread = await this.agent.startThread(run.workspacePath);
     if (!this.isCurrentAttempt(runId, attempt)) return;
     run = this.requireRun(runId);
     const currentNode = this.requireRunNode(run, node.id);
-    currentNode.threadId = thread.thread.id;
-    this.activeByThread.set(thread.thread.id, {
+    currentNode.threadId = thread.threadId;
+    this.activeByThread.set(thread.threadId, {
       runId,
       nodeRunId: currentNode.id,
-      threadId: thread.thread.id,
+      threadId: thread.threadId,
       turnId: "",
       attempt,
     });
     this.saveRun(run);
 
     const prompt = this.composePrompt(stepPrompt, predecessorHandovers);
-    const turn = await this.codex.startTurn({
-      threadId: thread.thread.id,
+    const turn = await this.agent.startTurn({
+      threadId: thread.threadId,
       cwd: run.workspacePath,
       skill: node.skill,
       prompt,
@@ -340,40 +325,28 @@ export class WorkflowScheduler {
       ...(node.reasoningEffort ? { effort: node.reasoningEffort } : {}),
     });
     if (!this.isCurrentAttempt(runId, attempt)) {
-      await this.codex.interrupt(thread.thread.id, turn.id).catch(() => undefined);
+      await this.agent.interrupt(thread.threadId, turn.turnId).catch(() => undefined);
       return;
     }
     run = this.requireRun(runId);
     const startedNode = this.requireRunNode(run, node.id);
-    startedNode.turnId = turn.id;
-    this.activeByThread.set(thread.thread.id, {
+    startedNode.turnId = turn.turnId;
+    this.activeByThread.set(thread.threadId, {
       runId,
       nodeRunId: startedNode.id,
-      threadId: thread.thread.id,
-      turnId: turn.id,
+      threadId: thread.threadId,
+      turnId: turn.turnId,
       attempt,
     });
     this.saveRun(run);
 
-    const completed = await this.codex.waitForTurn(turn.id);
-    this.activeByThread.delete(thread.thread.id);
+    const completed = await this.agent.waitForTurn(turn.turnId);
+    this.activeByThread.delete(thread.threadId);
     if (!this.isCurrentAttempt(runId, attempt)) return;
-    if (completed.turn.status !== "completed") {
-      throw new Error(completed.turn.error?.message ?? `Codex turn ended as ${completed.turn.status}`);
+    if (completed.status !== "completed") {
+      throw new Error(completed.error ?? `Turn ended as ${completed.status}`);
     }
-
-    const finalText =
-      [...completed.turn.items].reverse().find((item) => item.type === "agentMessage")?.text ??
-      this.finalMessages.get(turn.id) ??
-      "";
-    this.finalMessages.delete(turn.id);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(finalText);
-    } catch {
-      throw new Error("Codex completed without a valid structured handover");
-    }
-    const modelHandover = handoverSchema.omit({ changedFiles: true }).parse(parsed);
+    const modelHandover = handoverSchema.omit({ changedFiles: true }).parse(completed.structuredOutput);
     const after = await this.git.snapshot(run.workspacePath);
     const handover: Handover = {
       ...modelHandover,
@@ -398,55 +371,35 @@ export class WorkflowScheduler {
     return `${stepPrompt}${context}\n\nComplete this step in the current workspace. Your final response must satisfy the supplied JSON schema. Keep the handover concise and factual; list decisions, artifacts, validation results, risks, and the recommended next prompt.`;
   }
 
-  private onCodexNotification(notification: CodexNotification) {
-    const params = notification.params as Record<string, unknown>;
-    const threadId = typeof params.threadId === "string" ? params.threadId : null;
-    const active = threadId ? this.activeByThread.get(threadId) : undefined;
-    if (notification.method === "skills/changed") {
-      this.events.publish({ type: "skills.changed" });
-      return;
-    }
+  private onAgentActivity(event: AgentActivityEvent) {
+    const active = event.threadId ? this.activeByThread.get(event.threadId) : undefined;
     if (!active) return;
     if (!this.isCurrentAttempt(active.runId, active.attempt)) return;
-
-    if (notification.method === "item/agentMessage/delta") {
-      this.activity(active.runId, active.nodeRunId, "output", notification.params.delta);
-    } else if (notification.method === "item/commandExecution/outputDelta") {
-      this.activity(active.runId, active.nodeRunId, "output", notification.params.delta);
-    } else if (notification.method === "item/started" && notification.params.item.type === "commandExecution") {
-      this.activity(active.runId, active.nodeRunId, "command", notification.params.item.command);
-    } else if (notification.method === "item/completed" && notification.params.item.type === "agentMessage") {
-      this.finalMessages.set(notification.params.turnId, notification.params.item.text);
-    } else if (notification.method === "error") {
-      this.activity(active.runId, active.nodeRunId, "error", notification.params.error.message);
-    }
+    this.activity(active.runId, active.nodeRunId, event.kind, event.text);
   }
 
-  private onCodexRequest(request: CodexServerRequest) {
-    const payload = request.params as Record<string, unknown>;
-    const threadId = typeof payload.threadId === "string" ? payload.threadId : null;
-    const active = threadId ? this.activeByThread.get(threadId) : undefined;
+  private onAgentAttention(event: AgentAttentionEvent) {
+    const active = event.threadId ? this.activeByThread.get(event.threadId) : undefined;
     if (!active || !this.isCurrentAttempt(active.runId, active.attempt)) {
-      this.codex.respondError(request.id, -32602, "No active workflow node owns this request");
+      event.reject(-32602, "No active workflow node owns this request");
       return;
     }
-    const details = detailForRequest(request);
     const attention: AttentionRequest = {
-      requestId: request.id,
+      requestId: event.requestId,
       runId: active.runId,
       nodeRunId: active.nodeRunId,
-      kind: details.kind as AttentionKind,
-      title: details.title,
-      detail: details.detail,
-      payload: { method: request.method, params: request.params },
+      kind: event.kind,
+      title: event.title,
+      detail: event.detail,
+      payload: event.payload,
       createdAt: now(),
     };
-    this.requestToNode.set(String(request.id), { active, requestId: request.id });
+    this.requestToNode.set(String(event.requestId), { active, requestId: event.requestId, respond: event.respond });
     this.database.saveAttention(attention);
     this.events.publish({ type: "attention.requested", request: attention });
     const run = this.requireRun(active.runId);
     const node = run.nodes.find((item) => item.id === active.nodeRunId);
-    if (node) node.status = details.kind === "user_input" || details.kind === "elicitation" ? "waiting_input" : "waiting_approval";
+    if (node) node.status = event.kind === "user_input" || event.kind === "elicitation" ? "waiting_input" : "waiting_approval";
     run.status = "waiting";
     this.saveRun(run);
     this.attentionNotification(attention.title, `${run.workflowName}: ${attention.detail}`);
@@ -457,7 +410,7 @@ export class WorkflowScheduler {
     if (!pending) throw new Error("Attention request is no longer active");
     const { active } = pending;
     if (!this.isCurrentAttempt(active.runId, active.attempt)) throw new Error("Attention request is from an earlier run attempt");
-    this.codex.respond(pending.requestId, response);
+    pending.respond(response);
     this.requestToNode.delete(String(requestId));
     this.database.deleteAttention(requestId);
     this.events.publish({ type: "attention.resolved", requestId: pending.requestId });
@@ -474,7 +427,7 @@ export class WorkflowScheduler {
     if (!node?.threadId || !node.turnId || node.status !== "running") {
       throw new Error("This node does not have an active Codex turn");
     }
-    await this.codex.steer(node.threadId, node.turnId, text);
+    await this.agent.steer(node.threadId, node.turnId, text);
     this.activity(runId, nodeRunId, "info", `Steered: ${text}`);
   }
 
@@ -489,14 +442,14 @@ export class WorkflowScheduler {
         this.manualWaiters.delete(node.id);
       }
       if (node.threadId && node.turnId && ["running", "waiting_approval", "waiting_input"].includes(node.status)) {
-        await this.codex.interrupt(node.threadId, node.turnId).catch(() => undefined);
+        await this.agent.interrupt(node.threadId, node.turnId).catch(() => undefined);
       }
     }
     this.clearRuntimeState(runId);
     this.markRunStopped(run, "canceled", "Run canceled by the user");
   }
 
-  private onCodexExit(error: Error) {
+  private onAgentExit(error: Error) {
     for (const active of this.activeByThread.values()) this.failRun(active.runId, error, active.attempt);
     this.activeByThread.clear();
   }

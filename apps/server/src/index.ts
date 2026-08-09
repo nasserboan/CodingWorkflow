@@ -13,7 +13,7 @@ import {
   steerInputSchema,
   workflowDefinitionSchema,
 } from "@coding-workflows/contracts";
-import { CodexClient } from "./codex-client.js";
+import { CodexAgentClient } from "./codex-adapter.js";
 import { createConfig } from "./config.js";
 import { AppDatabase } from "./database.js";
 import { EventHub } from "./event-hub.js";
@@ -25,11 +25,11 @@ const config = createConfig();
 const database = new AppDatabase(config.dataDir);
 const events = new EventHub();
 const git = new GitService(join(config.dataDir, "workspaces"));
-const codex = new CodexClient();
+const agent = new CodexAgentClient();
 const scheduler = new WorkflowScheduler(
   database,
   git,
-  codex,
+  agent,
   events,
   new NotificationService(),
 );
@@ -85,7 +85,7 @@ app.get("/api/session", async () => ({ token: config.sessionToken }));
 
 app.get("/api/projects", async () => database.listProjects());
 
-app.get("/api/models", async () => codex.listModels());
+app.get("/api/models", async () => agent.listModels());
 
 app.post("/api/projects/choose", async (_request, reply) => {
   const path = await git.chooseRepository();
@@ -109,7 +109,7 @@ app.post<{ Body: { path?: string } }>("/api/projects", async (request) => {
 app.get<{ Params: { projectId: string }; Querystring: { refresh?: string } }>("/api/projects/:projectId/skills", async (request) => {
   const project = database.getProject(request.params.projectId);
   if (!project) throw new Error("Project not found");
-  return codex.listSkills(project.rootPath, request.query.refresh === "true");
+  return agent.listSkills(project.rootPath, request.query.refresh === "true");
 });
 
 app.get<{ Querystring: { projectId?: string } }>("/api/workflows", async (request) =>
@@ -276,7 +276,7 @@ if (existsSync(config.webDist)) {
 }
 
 const close = async () => {
-  codex.stop();
+  agent.stop();
   database.close();
   await app.close();
   process.exit(0);
