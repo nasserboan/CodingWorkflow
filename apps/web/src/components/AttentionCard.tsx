@@ -6,14 +6,71 @@ type Props = {
   onRespond: (response: unknown) => Promise<void>;
 };
 
-type Payload = { method?: string; params?: Record<string, unknown> };
+type Payload = {
+  // Codex requests carry { method, params }; Claude requests carry { toolName, input }.
+  method?: string;
+  params?: Record<string, unknown>;
+  toolName?: string;
+  input?: Record<string, unknown>;
+};
+
+type Question = {
+  id?: string;
+  header: string;
+  question: string;
+  options?: Array<{ label: string; description: string }> | null;
+};
+
+function questionKey(question: Question, index: number) {
+  return question.id ?? `${index}:${question.question}`;
+}
+
+function EditPreview({ input }: { input: Record<string, unknown> }) {
+  // Edit: old_string/new_string; Write: content; MultiEdit: edits[]; NotebookEdit: new_source.
+  const pairs: Array<{ before: string | null; after: string | null }> = [];
+  if (Array.isArray(input.edits)) {
+    for (const edit of input.edits as Array<Record<string, unknown>>) {
+      pairs.push({
+        before: typeof edit.old_string === "string" ? edit.old_string : null,
+        after: typeof edit.new_string === "string" ? edit.new_string : null,
+      });
+    }
+  } else {
+    const before = typeof input.old_string === "string" ? input.old_string : null;
+    const after =
+      typeof input.new_string === "string"
+        ? input.new_string
+        : typeof input.content === "string"
+          ? input.content
+          : typeof input.new_source === "string"
+            ? input.new_source
+            : null;
+    pairs.push({ before, after });
+  }
+  const visible = pairs.filter((pair) => pair.before !== null || pair.after !== null);
+  if (!visible.length) return null;
+  return (
+    <div className="attention-diff">
+      {visible.map((pair, index) => (
+        <div key={index}>
+          {pair.before !== null && <pre className="diff-removed">{pair.before}</pre>}
+          {pair.after !== null && <pre className="diff-added">{pair.after}</pre>}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export function AttentionCard({ request, onRespond }: Props) {
   const payload = request.payload as Payload;
   const params = payload.params ?? {};
-  const questions = Array.isArray(params.questions)
-    ? (params.questions as Array<{ id: string; header: string; question: string; options?: Array<{ label: string; description: string }> | null }>)
-    : [];
+  const claudeInput = payload.input;
+  const rawQuestions = Array.isArray(params.questions)
+    ? params.questions
+    : Array.isArray(claudeInput?.questions)
+      ? claudeInput.questions
+      : [];
+  const questions = rawQuestions as Question[];
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const [content, setContent] = useState("{}");
   const [busy, setBusy] = useState(false);
@@ -38,10 +95,30 @@ export function AttentionCard({ request, onRespond }: Props) {
         <span className="attention-label">Needs approval</span>
         <h4>{request.title}</h4>
         <pre>{detail}</pre>
+        {request.kind === "file_approval" && claudeInput ? <EditPreview input={claudeInput} /> : null}
         <div className="button-row">
           <button disabled={busy} onClick={() => void respond({ decision: "accept" })}>Approve once</button>
-          <button className="secondary" disabled={busy} onClick={() => void respond({ decision: "acceptForSession" })}>For session</button>
+          {/* Claude has no session-scoped grant wired yet, so don't offer one. */}
+          {!payload.toolName && (
+            <button className="secondary" disabled={busy} onClick={() => void respond({ decision: "acceptForSession" })}>For session</button>
+          )}
           <button className="danger ghost" disabled={busy} onClick={() => void respond({ decision: "decline" })}>Decline</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (request.kind === "permissions" && payload.toolName) {
+    const command = typeof claudeInput?.command === "string" ? claudeInput.command : null;
+    return (
+      <div className="attention-card">
+        <span className="attention-label">Additional access</span>
+        <h4>{request.title}</h4>
+        <pre>{request.detail}</pre>
+        {command && <pre>{command}</pre>}
+        <div className="button-row">
+          <button disabled={busy} onClick={() => void respond({ decision: "accept" })}>Allow</button>
+          <button className="danger ghost" disabled={busy} onClick={() => void respond({ decision: "decline" })}>Deny</button>
         </div>
       </div>
     );
@@ -68,28 +145,41 @@ export function AttentionCard({ request, onRespond }: Props) {
   }
 
   if (request.kind === "user_input") {
+    const isClaude = payload.toolName === "AskUserQuestion";
+    const submit = () => {
+      if (isClaude) {
+        // Claude's AskUserQuestion output: answers keyed by the question text.
+        return respond({
+          answers: Object.fromEntries(questions.map((question, index) => [question.question, answers[questionKey(question, index)] ?? ""])),
+        });
+      }
+      return respond({ answers: Object.fromEntries(Object.entries(answers).map(([id, answer]) => [id, { answers: [answer] }])) });
+    };
     return (
       <div className="attention-card">
         <span className="attention-label">Question</span>
         <h4>{request.title}</h4>
-        {questions.map((question) => (
-          <label className="field" key={question.id}>
-            <span>{question.header}</span>
-            <small>{question.question}</small>
-            {question.options?.length ? (
-              <select value={answers[question.id] ?? ""} onChange={(event) => setAnswers({ ...answers, [question.id]: event.target.value })}>
-                <option value="">Choose…</option>
-                {question.options.map((option) => <option key={option.label}>{option.label}</option>)}
-              </select>
-            ) : (
-              <input value={answers[question.id] ?? ""} onChange={(event) => setAnswers({ ...answers, [question.id]: event.target.value })} />
-            )}
-          </label>
-        ))}
+        {questions.map((question, index) => {
+          const key = questionKey(question, index);
+          return (
+            <label className="field" key={key}>
+              <span>{question.header}</span>
+              <small>{question.question}</small>
+              {question.options?.length ? (
+                <select value={answers[key] ?? ""} onChange={(event) => setAnswers({ ...answers, [key]: event.target.value })}>
+                  <option value="">Choose…</option>
+                  {question.options.map((option) => <option key={option.label}>{option.label}</option>)}
+                </select>
+              ) : (
+                <input value={answers[key] ?? ""} onChange={(event) => setAnswers({ ...answers, [key]: event.target.value })} />
+              )}
+            </label>
+          );
+        })}
         <div className="button-row">
           <button
-            disabled={busy || questions.some((question) => !answers[question.id]?.trim())}
-            onClick={() => void respond({ answers: Object.fromEntries(Object.entries(answers).map(([id, answer]) => [id, { answers: [answer] }])) })}
+            disabled={busy || questions.some((question, index) => !answers[questionKey(question, index)]?.trim())}
+            onClick={() => void submit()}
           >Submit</button>
         </div>
       </div>

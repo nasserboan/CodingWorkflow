@@ -49,6 +49,41 @@ async function* singleMessage(text: string): AsyncGenerator<SDKUserMessage> {
 type ClaudeThread = { cwd: string };
 type ClaudeTurn = { threadId: string; session: Query; completion: Promise<AgentTurnResult> };
 
+type PermissionDecision =
+  | { behavior: "allow"; updatedInput?: Record<string, unknown> }
+  | { behavior: "deny"; message: string };
+
+function attentionForTool(toolName: string, input: Record<string, unknown>, decisionReason: string | undefined) {
+  if (toolName === "AskUserQuestion") {
+    return { kind: "user_input" as const, title: "Claude needs input", detail: "Answer the questions to continue this step" };
+  }
+  if (["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(toolName)) {
+    return { kind: "file_approval" as const, title: "File change approval", detail: String(input.file_path ?? "Claude wants to change files") };
+  }
+  if (toolName === "Bash" && !decisionReason) {
+    return { kind: "command_approval" as const, title: "Command approval", detail: String(input.command ?? "Claude wants to run a command") };
+  }
+  // Bash with a decision reason (e.g. sandbox override) and any other tool are escalations.
+  return { kind: "permissions" as const, title: "Permission request", detail: decisionReason ?? `Claude wants to use ${toolName}` };
+}
+
+function toPermissionDecision(kind: string, input: Record<string, unknown>, response: unknown): PermissionDecision {
+  if (kind === "user_input") {
+    const answer = (response ?? {}) as { answers?: Record<string, string>; response?: string };
+    return {
+      behavior: "allow",
+      updatedInput: {
+        questions: input.questions,
+        answers: answer.answers ?? {},
+        ...(answer.response ? { response: answer.response } : {}),
+      },
+    };
+  }
+  const decision = ((response ?? {}) as { decision?: string }).decision;
+  if (decision === "accept" || decision === "acceptForSession") return { behavior: "allow" };
+  return { behavior: "deny", message: "Declined in Coding Workflows" };
+}
+
 export class ClaudeAgentClient extends EventEmitter implements AgentClient {
   readonly label = "Claude";
   private readonly threads = new Map<string, ClaudeThread>();
@@ -147,18 +182,50 @@ export class ClaudeAgentClient extends EventEmitter implements AgentClient {
     const thread = this.threads.get(args.threadId);
     if (!thread) throw new Error(`Unknown thread: ${args.threadId}`);
     const turnId = crypto.randomUUID();
+    const threadId = args.threadId;
     const options: Options = {
       cwd: thread.cwd,
       pathToClaudeCodeExecutable: this.requireBinary(),
       env: sanitizedEnv(),
       settingSources: ["user", "project"],
-      // acceptEdits + sandbox approximates Codex workspace-write for now; the
-      // attention ticket replaces this with permissionMode "default" + canUseTool.
-      permissionMode: "acceptEdits",
-      sandbox: { enabled: true, autoAllowBashIfSandboxed: true },
+      // Codex "on-request" parity: everything prompts, answered from the browser.
+      permissionMode: "default",
+      sandbox: { enabled: true },
       skills: [args.skill.name],
       outputFormat: { type: "json_schema", schema: HANDOVER_OUTPUT_SCHEMA as Record<string, unknown> },
       stderr: (data: string) => this.emit("stderr", data),
+      canUseTool: (toolName, input, callbackOptions) =>
+        new Promise<PermissionDecision>((resolve) => {
+          const details = attentionForTool(toolName, input, callbackOptions.decisionReason);
+          this.emit("attention", {
+            requestId: callbackOptions.requestId,
+            threadId,
+            kind: details.kind,
+            title: details.title,
+            detail: details.detail,
+            payload: {
+              toolName,
+              input,
+              ...(callbackOptions.decisionReason ? { decisionReason: callbackOptions.decisionReason } : {}),
+            },
+            respond: (response: unknown) => resolve(toPermissionDecision(details.kind, input, response)),
+            reject: (_code: number, message: string) => resolve({ behavior: "deny", message }),
+          });
+        }),
+      onElicitation: (request) =>
+        new Promise((resolve) => {
+          this.emit("attention", {
+            requestId: request.elicitationId ?? crypto.randomUUID(),
+            threadId,
+            kind: "elicitation",
+            title: "Connector needs input",
+            detail: request.message,
+            payload: { elicitation: request },
+            respond: (response: unknown) =>
+              resolve((response ?? { action: "decline" }) as Awaited<ReturnType<NonNullable<Options["onElicitation"]>>>),
+            reject: () => resolve({ action: "decline" } as Awaited<ReturnType<NonNullable<Options["onElicitation"]>>>),
+          });
+        }),
     };
     if (args.model) options.model = args.model;
     if (args.effort) options.effort = args.effort as NonNullable<Options["effort"]>;

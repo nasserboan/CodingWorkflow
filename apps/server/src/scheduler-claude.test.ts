@@ -96,7 +96,14 @@ function schedulerWith(state: ReturnType<typeof fixtureState>, agent: ClaudeAgen
   vi.spyOn(agent, "listSkills").mockImplementation(async () =>
     state.workflow.nodes.map((item) => item.skill),
   );
-  return new WorkflowScheduler(state.database, state.git, agent, state.events, state.notifications);
+  const scheduler = new WorkflowScheduler(state.database, state.git, agent, state.events, state.notifications);
+  // Play the browser: approve every attention request as it is published.
+  state.events.on("event", (event: { type: string; request?: { requestId: string | number } }) => {
+    if (event.type === "attention.requested" && event.request) {
+      scheduler.answerAttention(event.request.requestId, { decision: "accept" });
+    }
+  });
+  return scheduler;
 }
 
 describe("WorkflowScheduler on the Claude backend", () => {
@@ -124,9 +131,9 @@ describe("WorkflowScheduler on the Claude backend", () => {
       expect(runNode.status).toBe("succeeded");
       expect(runNode.handover?.summary).toContain(`/${runNode.skillName} Run ${runNode.skillName}`);
       // The fake records whether its prompt embedded predecessor handovers.
-      expect(runNode.handover?.decisions).toEqual([
+      expect(runNode.handover?.decisions).toContain(
         runNode.skillName === "prepare" ? "no-predecessor-handovers" : "saw-predecessor-handovers",
-      ]);
+      );
     }
     const activityText = state.activities.map((entry) => entry.text);
     expect(activityText).toContain("Working on the step.");

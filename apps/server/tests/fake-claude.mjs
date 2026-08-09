@@ -35,6 +35,51 @@ function resultBase(subtype, isError) {
   };
 }
 
+// Pending approval round-trips: request_id → callback receiving the SDK's answer.
+const pendingRequests = new Map();
+
+function requestApproval(request, onAnswer) {
+  const requestId = `req-${request.subtype}-${++uuidCounter}`;
+  pendingRequests.set(requestId, onAnswer);
+  send({ type: "control_request", request_id: requestId, request });
+}
+
+// Flag files in cwd pick which attention kind the turn raises (default: Bash approval).
+function approvalRequestFor() {
+  if (existsSync(join(process.cwd(), "ask-questions"))) {
+    return {
+      subtype: "can_use_tool",
+      tool_name: "AskUserQuestion",
+      input: {
+        questions: [
+          {
+            question: "Which strategy?",
+            header: "Strategy",
+            options: [
+              { label: "Safe", description: "Take the safe path" },
+              { label: "Fast", description: "Take the fast path" },
+            ],
+            multiSelect: false,
+          },
+        ],
+      },
+      tool_use_id: "tool-ask",
+    };
+  }
+  if (existsSync(join(process.cwd(), "elicit"))) {
+    return { subtype: "elicitation", mcp_server_name: "fake-connector", message: "Provide the API base URL", mode: "form" };
+  }
+  if (existsSync(join(process.cwd(), "ask-edit"))) {
+    return {
+      subtype: "can_use_tool",
+      tool_name: "Edit",
+      input: { file_path: "src/app.ts", old_string: "const a = 1;", new_string: "const a = 2;" },
+      tool_use_id: "tool-edit",
+    };
+  }
+  return { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm test" }, tool_use_id: "tool-1" };
+}
+
 function handleUserMessage(message) {
   if (process.env.ANTHROPIC_API_KEY) {
     send(resultBase("error_during_execution", true));
@@ -45,6 +90,10 @@ function handleUserMessage(message) {
     return;
   }
   const promptText = typeof message.message.content === "string" ? message.message.content : "";
+  requestApproval(approvalRequestFor(), (answer) => completeTurn(promptText, answer));
+}
+
+function completeTurn(promptText, approvalAnswer) {
   send({
     type: "assistant",
     message: {
@@ -78,7 +127,10 @@ function handleUserMessage(message) {
     result: "Done",
     structured_output: {
       summary: `Handled: ${promptText.split("\n")[0].slice(0, 80)}`,
-      decisions: [promptText.includes("Direct predecessor handovers") ? "saw-predecessor-handovers" : "no-predecessor-handovers"],
+      decisions: [
+        promptText.includes("Direct predecessor handovers") ? "saw-predecessor-handovers" : "no-predecessor-handovers",
+        `approval:${JSON.stringify(approvalAnswer)}`,
+      ],
       artifacts: [],
       validations: [{ command: "npm test", result: "passed", summary: "2 tests passed" }],
       risks: [],
@@ -106,6 +158,10 @@ lines.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.type === "user") {
     handleUserMessage(message);
+  } else if (message.type === "control_response" && pendingRequests.has(message.response?.request_id)) {
+    const onAnswer = pendingRequests.get(message.response.request_id);
+    pendingRequests.delete(message.response.request_id);
+    onAnswer(message.response.response ?? { error: message.response.error });
   } else if (message.type === "control_request" && message.request?.subtype === "initialize") {
     send({
       type: "control_response",

@@ -226,6 +226,9 @@ legend, .field > span { margin-bottom: 7px; color: var(--soft-linen); font-size:
 .attention-card p { color: var(--muted); font-size: 10px; line-height: 1.5; }
 .attention-card pre { max-height: 100px; overflow: auto; padding: 8px; border-radius: 6px; background: rgba(36, 36, 35, .72); color: var(--soft-linen); white-space: pre-wrap; font-size: 9px; }
 .attention-card textarea { width: 100%; }
+.attention-diff pre { margin: 4px 0; }
+.attention-diff .diff-removed { border-left: 3px solid var(--danger); background: rgba(214, 102, 102, .12); }
+.attention-diff .diff-added { border-left: 3px solid var(--success); background: rgba(102, 204, 102, .12); }
 .manual-prompt button { width: 100%; }
 .steer-box { display: grid; grid-template-columns: 1fr 34px; gap: 7px; align-items: end; }
 .steer-box .field { margin: 0; }
