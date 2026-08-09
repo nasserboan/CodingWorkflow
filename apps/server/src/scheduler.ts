@@ -299,7 +299,7 @@ export class WorkflowScheduler {
     runNode.startedAt = now();
     run.status = this.activeStatus(run);
     this.saveRun(run);
-    this.activity(run.id, runNode.id, "info", `Starting ${node.skill.name} in a fresh Codex thread.`);
+    this.activity(run.id, runNode.id, "info", `Starting ${node.skill.name} in a fresh ${this.agent.label} thread.`);
 
     const thread = await this.agent.startThread(run.workspacePath);
     if (!this.isCurrentAttempt(runId, attempt)) return;
@@ -425,7 +425,7 @@ export class WorkflowScheduler {
     const run = this.requireRun(runId);
     const node = run.nodes.find((item) => item.id === nodeRunId);
     if (!node?.threadId || !node.turnId || node.status !== "running") {
-      throw new Error("This node does not have an active Codex turn");
+      throw new Error(`This node does not have an active ${this.agent.label} turn`);
     }
     await this.agent.steer(node.threadId, node.turnId, text);
     this.activity(runId, nodeRunId, "info", `Steered: ${text}`);

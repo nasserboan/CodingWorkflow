@@ -48,7 +48,7 @@ import type {
   WorkflowDefinition,
   WorkflowRun,
 } from "@coding-workflows/contracts";
-import { api, connectEvents, initializeSession } from "./api.js";
+import { api, backendLabel, connectEvents, initializeSession } from "./api.js";
 import { NodeInspector } from "./components/NodeInspector.js";
 import { RunPanel } from "./components/RunPanel.js";
 import { RunDialog } from "./components/RunDialog.js";
@@ -519,7 +519,7 @@ export function App() {
             <div className="welcome-art"><img src="/logo.png" alt="" /></div>
             <span className="eyebrow">Local-first orchestration</span>
             <h1>Build clean-context coding workflows.</h1>
-            <p>Choose a Git repository, arrange your Codex skills, and run every step in its own thread and retained worktree.</p>
+            <p>Choose a Git repository, arrange your {backendLabel()} skills, and run every step in its own thread and retained worktree.</p>
             <button onClick={() => void chooseProject()}><FolderOpen size={16} /> Choose repository</button>
           </main>
         ) : !workflow ? (

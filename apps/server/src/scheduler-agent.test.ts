@@ -9,6 +9,7 @@ import type {
   WorkflowRun,
 } from "@coding-workflows/contracts";
 import type { AgentClient, AgentTurnResult } from "./agent-client.js";
+import { ClaudeAgentClient } from "./claude-adapter.js";
 import type { AppDatabase } from "./database.js";
 import { EventHub } from "./event-hub.js";
 import type { GitService } from "./git-service.js";
@@ -27,6 +28,7 @@ const structuredOutput = {
 };
 
 class StubAgent extends EventEmitter implements AgentClient {
+  readonly label = "Stub";
   async start() {}
   stop() {}
   async listSkills() {
@@ -173,6 +175,12 @@ describe("WorkflowScheduler with a stub AgentClient", () => {
     await vi.waitFor(() => {
       expect(database.getRun(run.id)?.status).toBe("succeeded");
     });
+  });
+
+  it("fails run start with an actionable error when the claude binary is missing", async () => {
+    const { workflow, project, database, git, notifications, events } = fixture();
+    const scheduler = new WorkflowScheduler(database, git, new ClaudeAgentClient(null), events, notifications);
+    await expect(scheduler.startRun(workflow, project)).rejects.toThrow(/Claude Code CLI not found/);
   });
 
   it("fails the run when the turn ends without a completed status", async () => {

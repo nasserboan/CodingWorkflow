@@ -41,6 +41,8 @@ export type AgentClientEvents = {
 };
 
 export interface AgentClient {
+  /** Human-facing backend name ("Codex", "Claude") for UI strings. */
+  readonly label: string;
   start(): Promise<void>;
   stop(): void;
   listSkills(cwd: string, forceReload?: boolean): Promise<SkillReference[]>;

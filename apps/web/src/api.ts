@@ -10,6 +10,11 @@ import type {
 } from "@coding-workflows/contracts";
 
 let sessionToken = "";
+let backendName = "Codex";
+
+export function backendLabel() {
+  return backendName;
+}
 
 async function request<T>(path: string, init?: RequestInit, retryAuthentication = true): Promise<T> {
   const headers = new Headers(init?.headers);
@@ -32,8 +37,9 @@ async function request<T>(path: string, init?: RequestInit, retryAuthentication 
 }
 
 export async function initializeSession() {
-  const session = await request<{ token: string }>("/api/session");
+  const session = await request<{ token: string; backend?: string }>("/api/session");
   sessionToken = session.token;
+  backendName = session.backend === "claude" ? "Claude" : "Codex";
   return sessionToken;
 }
 

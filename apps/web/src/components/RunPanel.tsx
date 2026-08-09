@@ -10,6 +10,7 @@ import { ActivityLog } from "./ActivityLog.js";
 import { AttentionCard } from "./AttentionCard.js";
 import { MarkdownEditor } from "./MarkdownEditor.js";
 import { clampPanelSize, ResizeHandle } from "./ResizeHandle.js";
+import { backendLabel } from "../api.js";
 import { useStoredValue } from "../useStoredValue.js";
 
 type Props = {
@@ -161,7 +162,7 @@ export function RunPanel({
                 <div key={runningNode.id} className="steer-box">
                   <label className="field">
                     <span>Steer {runningNode.skillName}</span>
-                    <input value={steer} onChange={(event) => setSteers((current) => ({ ...current, [runningNode.id]: event.target.value }))} placeholder="Add context while Codex is running…" />
+                    <input value={steer} onChange={(event) => setSteers((current) => ({ ...current, [runningNode.id]: event.target.value }))} placeholder={`Add context while ${backendLabel()} is running…`} />
                   </label>
                   <button className="secondary" disabled={!steer.trim()} onClick={async () => {
                     await onSteer(run.id, runningNode.id, steer);

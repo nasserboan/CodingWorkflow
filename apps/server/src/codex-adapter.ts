@@ -22,6 +22,7 @@ function detailForRequest(request: CodexServerRequest) {
 }
 
 export class CodexAgentClient extends EventEmitter implements AgentClient {
+  readonly label = "Codex";
   private readonly finalMessages = new Map<string, string>();
 
   constructor(private readonly codex = new CodexClient()) {

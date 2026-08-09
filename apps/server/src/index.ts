@@ -13,6 +13,7 @@ import {
   steerInputSchema,
   workflowDefinitionSchema,
 } from "@coding-workflows/contracts";
+import { ClaudeAgentClient, resolveClaudeBinary } from "./claude-adapter.js";
 import { CodexAgentClient } from "./codex-adapter.js";
 import { createConfig } from "./config.js";
 import { AppDatabase } from "./database.js";
@@ -25,7 +26,10 @@ const config = createConfig();
 const database = new AppDatabase(config.dataDir);
 const events = new EventHub();
 const git = new GitService(join(config.dataDir, "workspaces"));
-const agent = new CodexAgentClient();
+const agent =
+  config.backend === "claude"
+    ? new ClaudeAgentClient(resolveClaudeBinary(config.claudePath))
+    : new CodexAgentClient();
 const scheduler = new WorkflowScheduler(
   database,
   git,
@@ -81,7 +85,7 @@ app.setErrorHandler((error, _request, reply) => {
   void reply.code(code).send({ error: normalized.message });
 });
 
-app.get("/api/session", async () => ({ token: config.sessionToken }));
+app.get("/api/session", async () => ({ token: config.sessionToken, backend: config.backend }));
 
 app.get("/api/projects", async () => database.listProjects());
 

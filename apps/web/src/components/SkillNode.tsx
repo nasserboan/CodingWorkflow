@@ -1,6 +1,7 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { Bot, MessageSquareText, Play } from "lucide-react";
 import type { PromptMode, SkillReference } from "@coding-workflows/contracts";
+import { backendLabel } from "../api.js";
 
 export type SkillNodeData = {
   skill: SkillReference;
@@ -23,7 +24,7 @@ export function SkillNode({ data, isConnectable }: NodeProps) {
         <span className="skill-node__icon"><Bot size={15} /></span>
         <span>{value.skill.displayName ?? value.skill.name}</span>
       </div>
-      <p>{value.skill.description || "Codex skill"}</p>
+      <p>{value.skill.description || `${backendLabel()} skill`}</p>
       <div className="skill-node__meta">
         {value.promptMode === "manual" ? <MessageSquareText size={13} /> : <Play size={13} />}
         <span>{value.promptMode === "manual" ? "Wait for prompt" : "Automatic"}</span>
