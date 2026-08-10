@@ -80,7 +80,24 @@ function approvalRequestFor() {
   return { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm test" }, tool_use_id: "tool-1" };
 }
 
+// User messages arriving mid-turn are steers: recorded into the handover so
+// tests can assert delivery. An `await-steer` file in cwd makes the turn wait
+// for one before completing, removing any stdio ordering race from the test.
+let turnActive = false;
+const steered = [];
+let onSteer = null;
+
 function handleUserMessage(message) {
+  const text = typeof message.message.content === "string" ? message.message.content : "";
+  if (turnActive) {
+    steered.push(text);
+    if (onSteer) {
+      const resume = onSteer;
+      onSteer = null;
+      resume();
+    }
+    return;
+  }
   if (process.env.ANTHROPIC_API_KEY) {
     send(resultBase("error_during_execution", true));
     return;
@@ -89,11 +106,16 @@ function handleUserMessage(message) {
     send(resultBase("error_max_structured_output_retries", true));
     return;
   }
-  const promptText = typeof message.message.content === "string" ? message.message.content : "";
-  requestApproval(approvalRequestFor(), (answer) => completeTurn(promptText, answer));
+  turnActive = true;
+  requestApproval(approvalRequestFor(), (answer) => completeTurn(text, answer));
 }
 
 function completeTurn(promptText, approvalAnswer) {
+  if (existsSync(join(process.cwd(), "await-steer")) && steered.length === 0) {
+    onSteer = () => completeTurn(promptText, approvalAnswer);
+    return;
+  }
+  turnActive = false;
   send({
     type: "assistant",
     message: {
@@ -130,6 +152,7 @@ function completeTurn(promptText, approvalAnswer) {
       decisions: [
         promptText.includes("Direct predecessor handovers") ? "saw-predecessor-handovers" : "no-predecessor-handovers",
         `approval:${JSON.stringify(approvalAnswer)}`,
+        ...steered.map((text) => `steer:${text}`),
       ],
       artifacts: [],
       validations: [{ command: "npm test", result: "passed", summary: "2 tests passed" }],
@@ -162,6 +185,14 @@ lines.on("line", (line) => {
     const onAnswer = pendingRequests.get(message.response.request_id);
     pendingRequests.delete(message.response.request_id);
     onAnswer(message.response.response ?? { error: message.response.error });
+  } else if (message.type === "control_request" && message.request?.subtype === "interrupt") {
+    // Abort the in-flight turn like the real CLI: ack the interrupt, abandon
+    // any pending approval, and end the turn with an error result.
+    pendingRequests.clear();
+    onSteer = null;
+    turnActive = false;
+    send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: {} } });
+    send(resultBase("error_during_execution", true));
   } else if (message.type === "control_request" && message.request?.subtype === "initialize") {
     send({
       type: "control_response",

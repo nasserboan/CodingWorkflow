@@ -92,17 +92,19 @@ function fixtureState(nodes: WorkflowNode[], edges: Array<{ source: string; targ
 
 // The scheduler validates node skills against agent.listSkills by path; the fake
 // claude only lists "review", so bypass validation with the skills the workflow uses.
-function schedulerWith(state: ReturnType<typeof fixtureState>, agent: ClaudeAgentClient) {
+function schedulerWith(state: ReturnType<typeof fixtureState>, agent: ClaudeAgentClient, autoApprove = true) {
   vi.spyOn(agent, "listSkills").mockImplementation(async () =>
     state.workflow.nodes.map((item) => item.skill),
   );
   const scheduler = new WorkflowScheduler(state.database, state.git, agent, state.events, state.notifications);
   // Play the browser: approve every attention request as it is published.
-  state.events.on("event", (event: { type: string; request?: { requestId: string | number } }) => {
-    if (event.type === "attention.requested" && event.request) {
-      scheduler.answerAttention(event.request.requestId, { decision: "accept" });
-    }
-  });
+  if (autoApprove) {
+    state.events.on("event", (event: { type: string; request?: { requestId: string | number } }) => {
+      if (event.type === "attention.requested" && event.request) {
+        scheduler.answerAttention(event.request.requestId, { decision: "accept" });
+      }
+    });
+  }
   return scheduler;
 }
 
@@ -139,6 +141,32 @@ describe("WorkflowScheduler on the Claude backend", () => {
     expect(activityText).toContain("Working on the step.");
     expect(activityText).toContain("npm test");
     expect(activityText).toContain("2 tests passed");
+  });
+
+  it("cancel interrupts a running Claude step and marks the run canceled", async () => {
+    const state = fixtureState([node("prepare", 0)], []);
+    const agent = new ClaudeAgentClient(fixture);
+    // No auto-approve: the fake blocks on its command approval, keeping the turn in flight.
+    const scheduler = schedulerWith(state, agent, false);
+    // cancel() swallows interrupt errors, so watch the call itself to prove the turn was stopped.
+    const interrupt = vi.spyOn(agent, "interrupt");
+
+    const run = await scheduler.startRun(state.workflow, state.project);
+    await vi.waitFor(
+      () => {
+        expect(state.database.listAttention()).toHaveLength(1);
+      },
+      { timeout: 10_000 },
+    );
+
+    await scheduler.cancel(run.id);
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    await expect(interrupt.mock.results[0]!.value).resolves.toBeUndefined();
+    const finished = state.database.getRun(run.id)!;
+    expect(finished.status).toBe("canceled");
+    expect(finished.nodes[0]?.status).toBe("canceled");
+    // The pending approval died with the turn.
+    expect(state.database.listAttention()).toHaveLength(0);
   });
 
   it("restarts a failed run from a step", async () => {

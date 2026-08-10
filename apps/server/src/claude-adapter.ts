@@ -41,7 +41,7 @@ async function* neverEndingPrompt(): AsyncGenerator<SDKUserMessage> {
 }
 
 // Ending the stream after one message gives single-turn semantics (one node =
-// one thread = one turn today); mid-turn steering reopens this in a later ticket.
+// one thread = one turn today); steer() feeds later messages via streamInput.
 async function* singleMessage(text: string): AsyncGenerator<SDKUserMessage> {
   yield { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
 }
@@ -167,10 +167,6 @@ export class ClaudeAgentClient extends EventEmitter implements AgentClient {
     }));
   }
 
-  private notSupported(): never {
-    throw new Error(`This operation is not supported on ${this.label} yet`);
-  }
-
   async startThread(cwd: string): Promise<{ threadId: string }> {
     this.requireBinary();
     const threadId = crypto.randomUUID();
@@ -277,9 +273,14 @@ export class ClaudeAgentClient extends EventEmitter implements AgentClient {
     }
   }
 
-  async waitForTurn(turnId: string): Promise<AgentTurnResult> {
+  private requireTurn(turnId: string): ClaudeTurn {
     const turn = this.turns.get(turnId);
     if (!turn) throw new Error(`Unknown turn: ${turnId}`);
+    return turn;
+  }
+
+  async waitForTurn(turnId: string): Promise<AgentTurnResult> {
+    const turn = this.requireTurn(turnId);
     try {
       return await turn.completion;
     } finally {
@@ -289,11 +290,14 @@ export class ClaudeAgentClient extends EventEmitter implements AgentClient {
     }
   }
 
-  async interrupt(_threadId: string, _turnId: string): Promise<void> {
-    this.notSupported();
+  async interrupt(_threadId: string, turnId: string): Promise<void> {
+    await this.requireTurn(turnId).session.interrupt();
   }
 
-  async steer(_threadId: string, _turnId: string, _text: string): Promise<void> {
-    this.notSupported();
+  // Best-effort by design: the message is written into the session's open
+  // input stream (stdin stays open until the first result), and the CLI
+  // queues it — there is no same-turn delivery guarantee.
+  async steer(_threadId: string, turnId: string, text: string): Promise<void> {
+    await this.requireTurn(turnId).session.streamInput(singleMessage(text));
   }
 }

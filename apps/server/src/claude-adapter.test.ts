@@ -171,6 +171,45 @@ describe("ClaudeAgentClient", () => {
     }
   });
 
+  it("delivers steered text into the running turn", async () => {
+    // The await-steer flag makes the fake hold the turn open until a steer
+    // arrives, so the test does not depend on stdio write ordering.
+    writeFileSync(join(projectDir, "await-steer"), "");
+    try {
+      const agent = new ClaudeAgentClient(fixture);
+      agent.on("attention", (event) => event.respond({ decision: "accept" }));
+      const { threadId } = await agent.startThread(projectDir);
+      const { turnId } = await agent.startTurn({
+        threadId,
+        cwd: projectDir,
+        skill: { name: "review", path: "unused", description: "", enabled: true },
+        prompt: "Review this project",
+      });
+      await agent.steer(threadId, turnId, "Also check the lint rules");
+      const result = await agent.waitForTurn(turnId);
+      expect(result.status).toBe("completed");
+      expect(decisionsOf(result)).toContainEqual("steer:Also check the lint rules");
+    } finally {
+      rmSync(join(projectDir, "await-steer"));
+    }
+  });
+
+  it("interrupt stops the running turn", async () => {
+    const agent = new ClaudeAgentClient(fixture);
+    const { threadId } = await agent.startThread(projectDir);
+    const { turnId } = await agent.startTurn({
+      threadId,
+      cwd: projectDir,
+      skill: { name: "review", path: "unused", description: "", enabled: true },
+      prompt: "Review this project",
+    });
+    // The fake blocks on a command approval, so attention means the turn is mid-flight.
+    agent.on("attention", () => void agent.interrupt(threadId, turnId).catch(() => {}));
+    const result = await agent.waitForTurn(turnId);
+    expect(result.status).toBe("failed");
+    expect(result.error).toContain("error_during_execution");
+  });
+
   it("maps structured-output retry exhaustion to a failed turn", async () => {
     writeFileSync(join(projectDir, "fail-turn"), "");
     try {
